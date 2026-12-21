@@ -1,0 +1,132 @@
+"""Tests on a made-up option chain (no real Barchart data is kept in this repo)."""
+import csv
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import goldmap as gm  # noqa: E402
+
+F_TRUE = 3000.0
+DOWNLOAD = "12-21-2026 02:30am CST"
+EXP = "exp-12_23_26"
+
+
+def vol_of(k):
+    # smile: strikes above F cheaper, below F dearer -> put side negative skew,
+    # call side (strikes below F) positive skew
+    return 0.20 - 0.0006 * (k - F_TRUE)
+
+
+def make_chain(folder, stale=(), oi=None):
+    T_ = None
+    path = os.path.join(folder, f"gcg27-options-weekly-{EXP}-near-the-money-stacked-intraday.csv")
+    from datetime import datetime, timedelta
+    down = datetime(2026, 12, 21, 2, 30)
+    T_ = (datetime(2026, 12, 23) + timedelta(hours=gm.EXPIRY_HOUR_CT) - down).total_seconds() / (365 * 86400)
+    rows = [["Strike", "Open", "High", "Low", "Latest", "Change", "Bid", "Ask", "Volume",
+             "Open Int", "Premium", "Last Trade", "Type"]]
+    for k in range(2950, 3055, 5):
+        for is_call in (True, False):
+            p = gm.b76_price(F_TRUE, k, T_, vol_of(k), is_call)
+            last = "12/18/26" if (k, is_call) in stale else "01:45 CT"
+            o = (oi or {}).get((k, is_call), 10)
+            rows.append([f"{k:,.2f}{'C' if is_call else 'P'}", "", "", "", f"{p:.2f}", "",
+                         f"{p - 0.3:.2f}", f"{p + 0.3:.2f}", "", str(o), "", last,
+                         "Call" if is_call else "Put"])
+    rows.append([f"Downloaded from Barchart.com as of {DOWNLOAD}"])
+    with open(path, "w", newline="") as fh:
+        csv.writer(fh).writerows(rows)
+    return path, T_
+
+
+class GoldmapTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_parity_futures_and_iv(self):
+        path, T_ = make_chain(self.dir)
+        ch = gm.read_chain(path)
+        self.assertTrue(ch.has_bidask)
+        self.assertAlmostEqual(gm.years_to_expiry(ch), T_, places=6)
+        F = gm.futures_from_parity(ch)
+        self.assertAlmostEqual(F, F_TRUE, delta=0.2)
+        gm.add_greeks(ch, F, T_)
+        o = next(o for o in ch.options if o.strike == 3020 and not o.is_call)
+        self.assertAlmostEqual(o.iv, vol_of(3020), delta=0.003)
+
+    def test_pick_follows_rule(self):
+        path, T_ = make_chain(self.dir)
+        ch = gm.read_chain(path)
+        F = gm.futures_from_parity(ch)
+        gm.add_greeks(ch, F, T_)
+        pick, passed = gm.pick_strike(ch)
+        self.assertIsNotNone(pick)
+        for o in passed:
+            self.assertTrue(o.delta > 0.5 if o.is_call else o.delta < -0.5)
+            self.assertTrue(o.skew > 0 if o.is_call else o.skew < 0)
+        self.assertEqual(pick.gamma, max(o.gamma for o in passed))
+
+    def test_stale_rows_removed(self):
+        path, T_ = make_chain(self.dir)
+        ch = gm.read_chain(path)
+        F = gm.futures_from_parity(ch)
+        gm.add_greeks(ch, F, T_)
+        first, _ = gm.pick_strike(ch)
+        path, _ = make_chain(self.dir, stale={(first.strike, first.is_call)})
+        ch = gm.read_chain(path)
+        gm.add_greeks(ch, F, T_)
+        second, _ = gm.pick_strike(ch)
+        self.assertNotEqual((second.strike, second.is_call), (first.strike, first.is_call))
+        stale = next(o for o in ch.options if (o.strike, o.is_call) == (first.strike, first.is_call))
+        self.assertIn("older than", gm.why_rejected(stale))
+
+    def test_last_trade_previous_evening(self):
+        from datetime import datetime
+        down = datetime(2026, 12, 21, 2, 41)
+        self.assertEqual(gm.last_trade_time("18:46 CT", down), datetime(2026, 12, 20, 18, 46))
+        self.assertEqual(gm.last_trade_time("02:02 CT", down), datetime(2026, 12, 21, 2, 2))
+
+    def test_dealer_map(self):
+        oi = {3020: [5, 60], 3030: [20, 5], 3050: [300, 10], 3040: [10, 10],
+              2990: [10, 40], 2980: [0, 200], 2960: [0, 50], 2950: [0, 50]}
+        lv = gm.dealer_map(oi, 3001.0)
+        self.assertEqual(lv[3], 3050)   # most call OI above price
+        self.assertEqual(lv[1], 3020)   # most OI between price and 3
+        self.assertEqual(lv[2], 3030)   # first strike above 1 where calls > puts
+        self.assertEqual(lv[5], 2980)   # most put OI below price
+        self.assertEqual(lv[4], 2990)   # most OI between 5 and price
+        self.assertEqual(lv[6], 2955)   # put cluster below 5
+
+    def test_instrument_name(self):
+        self.assertEqual(gm.nt_instrument("gcg27"), "MGC 02-27")
+        self.assertEqual(gm.nt_instrument("gcj27", micro=False), "GC 04-27")
+
+    def test_full_run_writes_outputs(self):
+        path, _ = make_chain(self.dir)
+        out = os.path.join(self.dir, "out")
+        nt = os.path.join(self.dir, "nt")
+        rc = gm.run([path, "--spot", "2980", "--out", out, "--nt", "--nt-folder", nt])
+        self.assertEqual(rc, 0)
+        self.assertTrue(os.path.exists(os.path.join(out, "journal.csv")))
+        self.assertTrue(os.path.exists(os.path.join(out, "dealer_maps.csv")))
+        oif = os.listdir(nt)
+        self.assertEqual(len(oif), 1)
+        with open(os.path.join(nt, oif[0])) as fh:
+            self.assertTrue(fh.read().startswith("PLACE;Sim101;MGC 02-27;"))
+
+    def test_no_order_file_for_live_account(self):
+        path, _ = make_chain(self.dir)
+        nt = os.path.join(self.dir, "nt")
+        gm.run([path, "--spot", "2980", "--out", os.path.join(self.dir, "o"),
+                "--nt", "--nt-account", "Live123", "--nt-folder", nt])
+        self.assertFalse(os.path.exists(nt))
+
+
+if __name__ == "__main__":
+    unittest.main()

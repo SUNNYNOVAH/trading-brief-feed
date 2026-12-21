@@ -1,0 +1,5 @@
+# Your trading data stays on your PC (this repository is public)
+output/
+gc*.csv
+*.csv
+__pycache__/
