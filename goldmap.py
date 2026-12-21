@@ -329,7 +329,15 @@ def dealer_map(oi, F):
     tot = lambda k: oi[k][0] + oi[k][1]
     L3 = max(above, key=lambda k: (oi[k][0], -k))
     mid_up = [k for k in above if k < L3]
-    L1 = max(mid_up, key=lambda k: (tot(k), -k)) if mid_up else above[0]
+    if mid_up:
+        L1 = max(mid_up, key=lambda k: (tot(k), -k))
+    else:
+        # the biggest call strike is the first one above price: it is the wall (1),
+        # and the ceiling (3) is the next call-heavy strike above it
+        L1 = L3
+        higher = [k for k in above if k > L1]
+        if higher:
+            L3 = max(higher, key=lambda k: (oi[k][0], tot(k), -k))
     gate = [k for k in above if L1 < k <= L3 and oi[k][0] > oi[k][1]]
     L2 = gate[0] if gate else L3
     L5 = max(below, key=lambda k: (oi[k][1], k))
