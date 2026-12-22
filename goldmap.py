@@ -488,9 +488,33 @@ def draw_chart(path, title, levels, gap, trade, spot):
     return path
 
 
-def write_oif(folder, account, instrument, action, price, atm):
+def plan_trade(pick, setup, levels, gap):
+    """Reversal (or unknown): limit order at the strike's level.
+    Break Out: stop-entry order through level 2 (buy) or level 5 (sell) of the dealer map."""
+    g = gap or 0.0
+    sgn = 1 if pick.is_call else -1
+    if setup == "Break Out":
+        if not levels:
+            return None
+        k = levels[2] if pick.is_call else levels[5]
+        order = "BUY STOP" if pick.is_call else "SELL STOP"
+        why = (f"breakout {'above level 2' if pick.is_call else 'below level 5'} "
+               f"({LEVEL_NAMES[2] if pick.is_call else LEVEL_NAMES[5]}) at strike {k:,.0f}")
+    else:
+        k = pick.strike
+        order = "BUY LIMIT" if pick.is_call else "SELL LIMIT"
+        why = f"strike {k:,.0f} - gap {g:.1f}"
+    entry = k - g
+    return {"order": order, "futures": k, "why": why, "entry": round(entry, 1),
+            "stop": round(entry - sgn * STOP_PTS, 1), "target": round(entry + sgn * TARGET_PTS, 1)}
+
+
+def write_oif(folder, account, instrument, action, price, atm, stop_entry=False):
     os.makedirs(folder, exist_ok=True)
-    line = f"PLACE;{account};{instrument};{action};1;LIMIT;{price:.1f};0;DAY;;;{atm};"
+    if stop_entry:
+        line = f"PLACE;{account};{instrument};{action};1;STOPMARKET;0;{price:.1f};DAY;;;{atm};"
+    else:
+        line = f"PLACE;{account};{instrument};{action};1;LIMIT;{price:.1f};0;DAY;;;{atm};"
     path = os.path.join(folder, f"oif_goldmap_{int(time.time())}.txt")
     with open(path, "w") as fh:
         fh.write(line + "\n")
@@ -617,19 +641,20 @@ def run(argv=None):
     trade = None
     if pick:
         direction = "Buying (Call side)" if pick.is_call else "Selling (Put side)"
-        g = gap or 0.0
-        level = pick.strike - g
-        sgn = 1 if pick.is_call else -1
-        trade = {"entry": round(level, 1), "stop": round(level - sgn * STOP_PTS, 1),
-                 "target": round(level + sgn * TARGET_PTS, 1)}
-        order = "BUY LIMIT" if pick.is_call else "SELL LIMIT"
+        trade = plan_trade(pick, setup, levels, gap)
         print(f"ONE STRIKE: {pick.strike:,.0f} {pick.side}  ->  {direction}")
         print(f"  delta {pick.delta:+.3f}  gamma {pick.gamma:.4f}  theta {pick.theta:.2f}  "
               f"vega {pick.vega:.3f}  IV {pick.iv:.1%}  skew {pick.skew:+.1%}  last {pick.last_trade}")
         where = "XAUUSD" if gap is not None else "FUTURES (no gap known)"
-        print(f"ONE LEVEL ({where}): {pick.strike:,.0f} - {g:.1f} = {level:,.1f}")
-        print(f"  {order} {trade['entry']:,.1f}   STOP {trade['stop']:,.1f}   "
-              f"TARGET {trade['target']:,.1f}   (1.5R: +$300 / -$200)")
+        if trade:
+            print(f"{setup.upper() if setup != 'Unknown' else 'REVERSAL (setup unknown)'} "
+                  f"-> ONE LEVEL ({where}): {trade['why']} = {trade['entry']:,.1f}")
+            print(f"  {trade['order']} {trade['entry']:,.1f}   STOP LOSS {trade['stop']:,.1f}   "
+                  f"TARGET {trade['target']:,.1f}   (1.5R: +$300 / -$200)")
+            if trade["order"].endswith("STOP"):
+                print("  Stop entry: fills only if price BREAKS through the level. Intraday only.")
+        else:
+            print("Break Out day but no dealer map -> send Options Prices (Stacked) for the levels.")
         if {o.is_call for o in passed} == {True, False}:
             print("  NOTE: both call and put strikes pass -> mixed signal, consider skipping.")
         others = sorted(passed, key=lambda o: -o.gamma)[1:4]
@@ -664,7 +689,7 @@ def run(argv=None):
     if atm_iv:
         append_csv(hist_path, ["date", "session", "atm_iv", "futures"],
                    [f"{perth:%Y-%m-%d}", session, f"{atm_iv:.4f}", f"{F:.1f}"])
-    if pick:
+    if pick and trade:
         append_csv(os.path.join(a.out, "journal.csv"),
                    ["Date", "Session", "Setup", "Direction", "Checklist passed?", "Entry", "Stop loss",
                     "Target", "Futures price", "Spot", "Gap", "Strike", "Delta", "Gamma", "Theta",
@@ -675,7 +700,7 @@ def run(argv=None):
                     f"{spot:.1f}" if spot else "", f"{gap:.1f}" if gap is not None else "",
                     f"{pick.strike:.0f}", f"{pick.delta:.4f}", f"{pick.gamma:.4f}",
                     f"{pick.theta:.2f}", f"{pick.vega:.4f}", f"{pick.iv:.4f}", f"{pick.skew:.4f}",
-                    f"goldmap, {main.name}"])
+                    f"goldmap, {trade['order']}, {main.name}"])
     if levels:
         for n in (3, 2, 1, 4, 5, 6):
             k = levels[n]
@@ -693,14 +718,15 @@ def run(argv=None):
             print(f"Chart: {png}")
     print(f"Saved: {os.path.join(a.out, 'journal.csv')} and dealer_maps.csv")
 
-    if a.nt and pick:
+    if a.nt and pick and trade:
         inst = nt_instrument(main.contract)
         if not a.nt_account.lower().startswith("sim"):
             print(f"NinjaTrader: account '{a.nt_account}' is not a Sim account - order file NOT written.")
         elif inst:
             # futures account: the strike itself is the level, no gap
             path, oif = write_oif(a.nt_folder, a.nt_account, inst,
-                                  "BUY" if pick.is_call else "SELL", pick.strike, a.nt_atm)
+                                  "BUY" if pick.is_call else "SELL", trade["futures"], a.nt_atm,
+                                  stop_entry=trade["order"].endswith("STOP"))
             print(f"NinjaTrader order: {oif}\n  -> {path}")
     return 0
 

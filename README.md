@@ -42,6 +42,17 @@ Using Barchart's IV, delta, gamma and IV skew:
 4. Highest gamma wins: one strike.
 5. Level = strike - gap. Gap = futures (from call/put bid/ask) - XAUUSD.
 
+**Reversal vs Break Out (intraday only):**
+
+| | Reversal | Break Out |
+|---|---|---|
+| Book | Gamma high, Theta high (-ve), Vega low, Low IV | Gamma low, Theta high (-ve), Vega high, High IV |
+| How it is judged | ATM IV below your 20-day median | ATM IV above your 20-day median; "gamma low" = the level being broken has little open interest |
+| Order | **Limit** at strike - gap (waits for price to come back) | **Stop entry** through the dealer map: Buying = buy stop at level 2 (Dealer Reclaim Gate), Selling = sell stop at level 5 (Primary Hedge Wall) |
+| Stop / target | 10 / 15 | 10 back inside the level / 15 |
+
+Until 5 days of IV history exist the setup is "Unknown" and the script shows the Reversal (limit) plan.
+
 Without a Greeks file the script falls back to its own Greeks, but then the
 skew test passes on both sides almost every time, so expect "mixed signal".
 Without an Options Prices file the futures price is a rough estimate and

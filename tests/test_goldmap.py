@@ -142,6 +142,26 @@ class GoldmapTests(unittest.TestCase):
         self.assertEqual(row["Direction"], "Selling (Put side)")
         self.assertAlmostEqual(float(row["Entry"]), 3010 - (3000 - 2980), delta=0.3)
 
+    def test_breakout_uses_stop_entry_through_levels(self):
+        levels = {3: 3050, 2: 3030, 1: 3020, 4: 2990, 5: 2980, 6: 2960}
+        call = gm.Option(strike=2995, is_call=True)
+        put = gm.Option(strike=3010, is_call=False)
+        b = gm.plan_trade(call, "Break Out", levels, 20)
+        self.assertEqual((b["order"], b["entry"], b["stop"], b["target"]), ("BUY STOP", 3010, 3000, 3025))
+        s = gm.plan_trade(put, "Break Out", levels, 20)
+        self.assertEqual((s["order"], s["entry"], s["stop"], s["target"]), ("SELL STOP", 2960, 2970, 2945))
+        r = gm.plan_trade(put, "Reversal", levels, 20)
+        self.assertEqual((r["order"], r["entry"]), ("SELL LIMIT", 2990))
+        self.assertIsNone(gm.plan_trade(put, "Break Out", {}, 20))
+
+    def test_breakout_order_file_is_stop_market(self):
+        path, _ = make_chain(self.dir)
+        nt = os.path.join(self.dir, "nt")
+        gm.run([path, "--spot", "2980", "--out", os.path.join(self.dir, "o"), "--setup", "Break Out",
+                "--nt", "--nt-folder", nt])
+        with open(os.path.join(nt, os.listdir(nt)[0])) as fh:
+            self.assertIn(";STOPMARKET;0;", fh.read())
+
     def test_instrument_name(self):
         self.assertEqual(gm.nt_instrument("gcg27"), "MGC 02-27")
         self.assertEqual(gm.nt_instrument("gcj27", micro=False), "GC 04-27")
