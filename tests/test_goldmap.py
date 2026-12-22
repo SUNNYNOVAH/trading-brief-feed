@@ -41,6 +41,18 @@ def make_chain(folder, stale=(), oi=None):
     return path, T_
 
 
+def make_greeks(folder, rows):
+    """rows: (strike, type, iv%, delta, gamma, skew%, last_trade)"""
+    path = os.path.join(folder, f"gcg27-volatility-greeks-{EXP}-_moneyness_.csv")
+    out = [["Strike", "Type", "Latest", "IV", "Delta", "Gamma", "Theta", "Vega", "IV Skew", "Last Trade"]]
+    for k, typ, iv, d, g, sk, lt in rows:
+        out.append([f"{k:,.2f}", typ, "10", f"{iv:.2f}%", d, g, "-10", "0.7", f"{sk:+.2f}%", lt])
+    out.append([f"Downloaded from Barchart.com as of {DOWNLOAD}"])
+    with open(path, "w", newline="") as fh:
+        csv.writer(fh).writerows(out)
+    return path
+
+
 class GoldmapTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -102,6 +114,33 @@ class GoldmapTests(unittest.TestCase):
         self.assertEqual(lv[5], 2980)   # most put OI below price
         self.assertEqual(lv[4], 2990)   # most OI between 5 and price
         self.assertEqual(lv[6], 2955)   # put cluster below 5
+
+    def test_strike_from_barchart_greeks(self):
+        g = make_greeks(self.dir, [
+            (3010, "Put", 30.0, -0.55, 0.006, -3.0, "01:00 CT"),   # pass
+            (3020, "Put", 31.0, -0.62, 0.009, -4.0, "20:00 CT"),   # stale
+            (3015, "Put", 0.0, -0.60, 0.010, -39.0, "01:00 CT"),   # IV 0
+            (2990, "Call", 29.0, 0.52, 0.008, -0.5, "01:00 CT"),   # skew wrong sign
+        ])
+        ch = gm.read_chain(g)
+        self.assertEqual(ch.kind, "greeks")
+        gm.mark_fresh(ch)
+        pick, passed = gm.pick_strike(ch)
+        self.assertEqual((pick.strike, pick.is_call), (3010, False))
+        self.assertEqual(len(passed), 1)
+        self.assertAlmostEqual(pick.iv, 0.30)
+        self.assertAlmostEqual(pick.skew, -0.03)
+
+    def test_run_uses_greeks_file_and_prices_gap(self):
+        p, _ = make_chain(self.dir)
+        g = make_greeks(self.dir, [(3010, "Put", 30.0, -0.55, 0.006, -3.0, "01:00 CT")])
+        out = os.path.join(self.dir, "out")
+        self.assertEqual(gm.run([p, g, "--spot", "2980", "--out", out]), 0)
+        with open(os.path.join(out, "journal.csv")) as fh:
+            row = list(csv.DictReader(fh))[0]
+        self.assertEqual(row["Strike"], "3010")
+        self.assertEqual(row["Direction"], "Selling (Put side)")
+        self.assertAlmostEqual(float(row["Entry"]), 3010 - (3000 - 2980), delta=0.3)
 
     def test_instrument_name(self):
         self.assertEqual(gm.nt_instrument("gcg27"), "MGC 02-27")

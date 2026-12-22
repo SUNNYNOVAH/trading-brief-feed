@@ -152,6 +152,7 @@ class Chain:
     contract: str                 # e.g. gcg27
     has_bidask: bool
     options: list = field(default_factory=list)
+    kind: str = "prices"          # "prices" (bid/ask, open interest) or "greeks" (Barchart's Greeks)
 
     @property
     def name(self):
@@ -188,10 +189,27 @@ def read_chain(path):
     body = [r for r in rows[1:] if r and "Downloaded" not in " ".join(r)]
     chain = Chain(path, downloaded, tz.upper(), expiry, contract, "Bid" in header)
 
+    if "IV" in header and "Delta" in header:         # Volatility & Greeks view
+        chain.kind = "greeks"
+        if header[0] == "Strike":                    # stacked
+            col = {h: i for i, h in enumerate(header)}
+            for r in body:
+                k = num(r[col["Strike"]])
+                if k is not None:
+                    chain.options.append(greeks_option(k, r[col["Type"]], r, col))
+        else:                                        # side-by-side
+            s = header.index("Strike")
+            left = {h: i for i, h in enumerate(header[:s])}
+            right = {h: s + 1 + i for i, h in enumerate(header[s + 1:])}
+            for r in body:
+                k = num(r[s])
+                if k is not None:
+                    chain.options.append(greeks_option(k, "Call", r, left))
+                    chain.options.append(greeks_option(k, "Put", r, right))
+        return chain
+
     if header[0] == "Strike":                       # stacked view
         col = {h: i for i, h in enumerate(header)}
-        if "IV" in col:                              # stacked Greeks view: not used
-            return chain
         for r in body:
             k = num(r[col["Strike"]])
             if k is None:
@@ -205,8 +223,6 @@ def read_chain(path):
                 oi=num(r[col["Open Int"]]) or 0.0 if "Open Int" in col else 0.0,
                 last_trade=r[col["Last Trade"]] if "Last Trade" in col else ""))
     elif "Strike" in header:                         # side-by-side view
-        if "IV" in header:                           # side-by-side Greeks view: not used
-            return chain
         s = header.index("Strike")
         left = {h: i for i, h in enumerate(header[:s])}
         right = {h: s + 1 + i for i, h in enumerate(header[s + 1:])}
@@ -223,6 +239,42 @@ def read_chain(path):
                     oi=(num(r[cols["Open Int"]]) or 0.0) if "Open Int" in cols else 0.0,
                     last_trade=r[cols["Last Trade"]] if "Last Trade" in cols else ""))
     return chain
+
+
+def greeks_option(strike, typ, row, cols):
+    """One option from Barchart's Greeks view, using Barchart's own numbers."""
+    def val(name):
+        return num(row[cols[name]]) if name in cols else None
+    iv, skew = val("IV"), val("IV Skew")
+    return Option(strike=strike, is_call=typ.lower().startswith("c"), latest=val("Latest"),
+                  last_trade=row[cols["Last Trade"]] if "Last Trade" in cols else "",
+                  iv=iv / 100 if iv else None, delta=val("Delta"), gamma=val("Gamma"),
+                  theta=val("Theta"), vega=val("Vega"),
+                  skew=skew / 100 if skew is not None else None)
+
+
+def mark_fresh(chain):
+    for o in chain.options:
+        lt = last_trade_time(o.last_trade, chain.downloaded_ct)
+        o.fresh = lt is not None and chain.downloaded_ct - lt <= timedelta(hours=FRESH_HOURS)
+
+
+def futures_from_delta(chain):
+    """Rough futures price: where Barchart's call delta crosses 0.5 (used only without bid/ask)."""
+    calls = sorted((o.strike, o.delta) for o in chain.options
+                   if o.is_call and o.iv and o.delta is not None)
+    for (k1, d1), (k2, d2) in zip(calls, calls[1:]):
+        if d1 >= 0.5 >= d2 and d1 != d2:
+            return k1 + (d1 - 0.5) / (d1 - d2) * (k2 - k1)
+    return None
+
+
+def barchart_atm_iv(chain, F):
+    with_iv = [o for o in chain.options if o.iv]
+    if not with_iv:
+        return None
+    k = min({o.strike for o in with_iv}, key=lambda k: abs(k - F))
+    return statistics.mean(o.iv for o in with_iv if o.strike == k)
 
 
 def last_trade_time(text, downloaded):
@@ -264,8 +316,7 @@ def add_greeks(chain, F, T):
         o.iv = implied_vol(o.mid, F, o.strike, T, o.is_call)
         if o.iv:
             o.delta, o.gamma, o.theta, o.vega = b76_greeks(F, o.strike, T, o.iv, o.is_call)
-        lt = last_trade_time(o.last_trade, chain.downloaded_ct)
-        o.fresh = lt is not None and chain.downloaded_ct - lt <= timedelta(hours=FRESH_HOURS)
+    mark_fresh(chain)
     # ATM IV = average IV at the strike closest to F
     with_iv = [o for o in chain.options if o.iv]
     if not with_iv:
@@ -306,6 +357,8 @@ def iv_setup(atm_iv, history_path, override=None):
     """Low IV -> Reversal, High IV -> Break Out, judged against your own IV history."""
     if override:
         return override, "set by you (--setup)"
+    if atm_iv is None:
+        return "Unknown", "no ATM IV"
     hist = []
     if os.path.exists(history_path):
         with open(history_path, newline="") as fh:
@@ -481,21 +534,46 @@ def run(argv=None):
             chains.append(read_chain(p))
         except Exception as e:  # noqa: BLE001
             print(f"Skipping {os.path.basename(p)}: {e}")
-    # the strike file: bid/ask, not expired, nearest expiry
-    usable = [c for c in chains if c.has_bidask and c.expiry and c.expiry > c.downloaded_ct
-              and c.expiry.date() > c.downloaded_ct.date()]
-    if not usable:
-        print("Need the 'Options Prices' CSV in the STACKED view (it has Bid and Ask columns),\n"
-              "for an expiry after today. Expiring-today files only feed the dealer map.")
+    def live(c):  # expires after today
+        return c.expiry and c.expiry.date() > c.downloaded_ct.date()
+
+    # strike: Barchart's Greeks file (your book's method), nearest live expiry
+    greeks = [c for c in chains if c.kind == "greeks" and live(c)]
+    gfile = min(greeks, key=lambda c: c.expiry) if greeks else None
+    # futures price and gap: the stacked Options Prices file (bid/ask), same expiry if possible
+    prices = [c for c in chains if c.kind == "prices" and c.has_bidask and live(c)]
+    if gfile:
+        prices.sort(key=lambda c: (c.expiry != gfile.expiry, c.expiry))
+    else:
+        prices.sort(key=lambda c: c.expiry)
+    pfile = prices[0] if prices else None
+    if not gfile and not pfile:
+        print("Need, for an expiry after today: the 'Volatility & Greeks' CSV (picks the strike)\n"
+              "and the 'Options Prices' CSV in the STACKED view with Bid/Ask (gap + dealer map).")
         return 1
-    main = min(usable, key=lambda c: c.expiry)
-    F = futures_from_parity(main)
+    main = gfile or pfile
     T = years_to_expiry(main)
+
+    F, f_how = None, ""
+    if pfile:
+        F, f_how = futures_from_parity(pfile), "from bid/ask"
+        own_atm = add_greeks(pfile, F, years_to_expiry(pfile)) if F else None
+    if F is None and gfile:
+        F, f_how = futures_from_delta(gfile), "rough, from delta 0.5 - send Options Prices for accuracy"
+        own_atm = None
     if F is None:
-        print("Could not work out the futures price (no strike with both call and put bid/ask).")
+        print("Could not work out the futures price.")
         return 1
-    atm_iv = add_greeks(main, F, T)
-    pick, passed = pick_strike(main)
+
+    method = "Barchart's Greeks (your book)"
+    if gfile:
+        mark_fresh(gfile)
+        pick, passed = pick_strike(gfile)
+        atm_iv = own_atm or barchart_atm_iv(gfile, F)
+    else:
+        method = "script's own Greeks (no Greeks file - skew test is weak, expect mixed signals)"
+        pick, passed = pick_strike(pfile)
+        atm_iv = own_atm
 
     perth = ct_to_perth(main.downloaded_ct, main.tz_label)
     session = a.session or session_of(main.downloaded_ct)
@@ -513,22 +591,27 @@ def run(argv=None):
     # dealer map from open interest of every file for this contract
     oi = {}
     for c in chains:
-        if c.contract != main.contract:
+        if c.contract != main.contract or c.kind != "prices":
             continue
         for o in c.options:
             oi.setdefault(o.strike, [0.0, 0.0])[0 if o.is_call else 1] += o.oi
-    levels = dealer_map(oi, F)
+    levels = dealer_map(oi, F) if sum(c + p for c, p in oi.values()) else {}
+    if not levels:
+        print("(No open interest file -> no dealer map. Send Options Prices, Stacked view.)")
 
     # ---- print ----
     line = "=" * 64
     print(line)
     print(f"GOLD  {main.contract.upper()}  {session} check   "
           f"{perth:%a %d %b %H:%M} Perth  ({main.downloaded_ct:%H:%M} {main.tz_label})")
-    print(f"Strike file: {main.name}")
+    print(f"Strike from: {method}")
+    for c in (gfile, pfile):
+        if c:
+            print(f"  file: {c.name}")
     print(f"Expiry {main.expiry:%a %d %b}   time left {T * 365:.2f} days")
-    print(f"Futures (from bid/ask) {F:,.1f}" + (f"   Spot {spot:,.1f}" if spot else "")
+    print(f"Futures ({f_how}) {F:,.1f}" + (f"   Spot {spot:,.1f}" if spot else "")
           + (f"   GAP {gap:,.1f}" if gap is not None else "   GAP unknown -> futures levels only"))
-    print(f"ATM IV {atm_iv:.1%}   Setup: {setup}  ({setup_why})")
+    print(f"ATM IV {atm_iv or 0:.1%}   Setup: {setup}  ({setup_why})")
     print(line)
 
     trade = None
@@ -578,8 +661,9 @@ def run(argv=None):
     # ---- save ----
     os.makedirs(a.out, exist_ok=True)
     stamp = f"{perth:%Y-%m-%d}_{session}"
-    append_csv(hist_path, ["date", "session", "atm_iv", "futures"],
-               [f"{perth:%Y-%m-%d}", session, f"{atm_iv:.4f}", f"{F:.1f}"])
+    if atm_iv:
+        append_csv(hist_path, ["date", "session", "atm_iv", "futures"],
+                   [f"{perth:%Y-%m-%d}", session, f"{atm_iv:.4f}", f"{F:.1f}"])
     if pick:
         append_csv(os.path.join(a.out, "journal.csv"),
                    ["Date", "Session", "Setup", "Direction", "Checklist passed?", "Entry", "Stop loss",

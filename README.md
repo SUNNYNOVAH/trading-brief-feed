@@ -9,8 +9,10 @@
 - **A chart** (PNG) and rows for your journal (`output/journal.csv`, `output/dealer_maps.csv`)
 - Optionally, a **NinjaTrader 8 order file** (Sim101 only)
 
-It works out its own Greeks from the bid/ask prices (Black-76), so stale or zero
-Barchart Greeks don't matter. Free: Python plus, for the chart, matplotlib.
+The strike comes from **Barchart's own Greeks** (your book's method). The
+Options Prices file (bid/ask) gives the exact futures price, so the gap is
+measured, not guessed, and its open interest builds the dealer map.
+Free: Python plus, for the chart, matplotlib.
 
 ### Setup on Windows (once)
 
@@ -21,10 +23,10 @@ Barchart Greeks don't matter. Free: Python plus, for the chart, matplotlib.
 
 ### Each session (London ~4:20pm Perth, NY ~9:40pm Perth)
 
-1. On Barchart, gold options (GC), download **Options Prices** in the **Stacked** view
-   (it must have **Bid** and **Ask** columns):
-   - the nearest weekly expiring **after today** (this picks the strike)
-   - optionally today's expiry too (adds its open interest to the dealer map)
+1. On Barchart, gold options (GC), nearest weekly expiring **after today**, download both:
+   - **Volatility & Greeks** (picks the strike)
+   - **Options Prices** in the **Stacked** view, with **Bid** and **Ask** columns (gap + dealer map)
+   - optionally today's expiry Options Prices too (adds its open interest to the map)
 2. Double-click **run.bat** and type the XAUUSD price FastBull shows (or press Enter to skip).
 3. Read the result. Your files are in the `output` folder.
 
@@ -32,11 +34,18 @@ The script only reads `gc*.csv` files saved to Downloads in the last 4 hours.
 
 ### The rules it applies
 
-1. Remove: no IV, IV under 10%, last trade more than 3 hours before the download time.
+Using Barchart's IV, delta, gamma and IV skew:
+
+1. Remove: IV 0, IV under 10%, last trade more than 3 hours before the download time.
 2. IV skew positive for Buying (Call side), negative for Selling (Put side).
 3. Delta above 0.5 (calls) or below -0.5 (puts).
 4. Highest gamma wins: one strike.
-5. Level = strike - gap. Gap = futures (from call/put prices) - XAUUSD.
+5. Level = strike - gap. Gap = futures (from call/put bid/ask) - XAUUSD.
+
+Without a Greeks file the script falls back to its own Greeks, but then the
+skew test passes on both sides almost every time, so expect "mixed signal".
+Without an Options Prices file the futures price is a rough estimate and
+there is no dealer map.
 
 Low IV / High IV (Reversal / Break Out) is judged against your own ATM IV
 history once 5 days are saved in `output/iv_history.csv`. Until then the setup
