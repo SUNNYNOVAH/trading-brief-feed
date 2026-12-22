@@ -338,8 +338,14 @@ def dealer_map(oi, F):
         higher = [k for k in above if k > L1]
         if higher:
             L3 = max(higher, key=lambda k: (oi[k][0], tot(k), -k))
-    gate = [k for k in above if L1 < k <= L3 and oi[k][0] > oi[k][1]]
-    L2 = gate[0] if gate else L3
+    gate = [k for k in above if L1 < k < L3 and oi[k][0] > oi[k][1]]
+    between = [k for k in above if L1 < k < L3]
+    if gate:
+        L2 = gate[0]
+    elif between:            # no call-heavy strike: use the busiest strike in between
+        L2 = max(between, key=lambda k: (tot(k), -k))
+    else:
+        L2 = L3
     L5 = max(below, key=lambda k: (oi[k][1], k))
     mid_dn = [k for k in below if k > L5]
     L4 = max(mid_dn, key=lambda k: (tot(k), k)) if mid_dn else below[-1]
