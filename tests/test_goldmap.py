@@ -191,6 +191,18 @@ class GoldmapTests(unittest.TestCase):
     def test_instrument_name(self):
         self.assertEqual(gm.nt_instrument("gcg27"), "MGC 02-27")
         self.assertEqual(gm.nt_instrument("nqh27"), "MNQ 03-27")
+        self.assertEqual(gm.nt_instrument("esh27"), "MES 03-27")
+
+    def test_es_market(self):
+        path, _ = make_chain(self.dir)
+        es = os.path.join(self.dir, os.path.basename(path).replace("gcg27", "esh27"))
+        os.rename(path, es)
+        out = os.path.join(self.dir, "out")
+        self.assertEqual(gm.run([es, "--gap", "0", "--out", out]), 0)
+        with open(os.path.join(out, "es", "journal.csv")) as fh:
+            row = list(csv.DictReader(fh))[0]
+        self.assertAlmostEqual(abs(float(row["Entry"]) - float(row["Stop loss"])), 15, delta=0.2)
+        self.assertAlmostEqual(abs(float(row["Entry"]) - float(row["Target"])), 22.5, delta=0.2)
         self.assertEqual(gm.nt_instrument("gcj27", micro=False), "GC 04-27")
 
     def test_full_run_writes_outputs(self):

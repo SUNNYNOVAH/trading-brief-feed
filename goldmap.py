@@ -40,6 +40,9 @@ MARKETS = {
     # NQ stop/target scaled to NQ's bigger point moves (assumption, revisit after the first week)
     "nq": {"name": "nq", "stop": 60, "target": 90, "spot": "NQ futures (Tradovate)", "micro": "MNQ", "full": "NQ",
            "expiry_ct": 15.0, "sweep": 100, "atm": "NQ60x90", "twelvedata": None},
+    # ES: about the same ~0.2% move as NQ's 60 points (assumption)
+    "es": {"name": "es", "stop": 15, "target": 22.5, "spot": "ES futures (Tradovate)", "micro": "MES",
+           "full": "ES", "expiry_ct": 15.0, "sweep": 25, "atm": "ES15x22", "twelvedata": None},
 }
 STOP_PTS = MARKETS["gc"]["stop"]
 TARGET_PTS = MARKETS["gc"]["target"]
@@ -169,11 +172,11 @@ class Chain:
 
 FOOTER_RE = re.compile(r"as of (\d\d)-(\d\d)-(\d{4}) (\d\d):(\d\d)(am|pm) (C[SD]T)", re.I)
 EXPIRY_RE = re.compile(r"exp-(\d\d)_(\d\d)_(\d\d)")
-CONTRACT_RE = re.compile(r"\b((?:gc|nq)[fghjkmnquvxz]\d\d)", re.I)
+CONTRACT_RE = re.compile(r"\b((?:gc|nq|es)[fghjkmnquvxz]\d\d)", re.I)
 
 
 def market_of(contract):
-    return "nq" if contract.startswith("nq") else "gc"
+    return contract[:2] if contract[:2] in ("nq", "es") else "gc"
 
 
 def read_chain(path):
@@ -444,7 +447,7 @@ def session_of(dt_ct):
 
 def nt_instrument(contract, micro=True):
     """gcg27 -> 'MGC 02-27', nqh27 -> 'MNQ 03-27'."""
-    m = re.match(r"(gc|nq)([a-z])(\d\d)", contract)
+    m = re.match(r"(gc|nq|es)([a-z])(\d\d)", contract)
     if not m:
         return None
     cfg = MARKETS[m.group(1)]
@@ -541,7 +544,7 @@ def write_oif(folder, account, instrument, action, price, atm, stop_entry=False)
 # ---- main -------------------------------------------------------------------
 def find_downloads(folder, hours=4):
     cutoff = time.time() - hours * 3600
-    files = [p for pat in ("gc*.csv", "nq*.csv") for p in glob.glob(os.path.join(folder, pat))
+    files = [p for pat in ("gc*.csv", "nq*.csv", "es*.csv") for p in glob.glob(os.path.join(folder, pat))
              if os.path.getmtime(p) >= cutoff]
     return sorted(files, key=os.path.getmtime)
 
@@ -551,7 +554,7 @@ def run(argv=None):
     ap.add_argument("files", nargs="*", help="Barchart CSV files")
     ap.add_argument("--downloads", action="store_true",
                     help="use gc*/nq*.csv files saved to your Downloads folder in the last 4 hours")
-    ap.add_argument("--market", choices=["gold", "nq"], help="which market (needed if both are in the files)")
+    ap.add_argument("--market", choices=["gold", "nq", "es"], help="which market (needed if both are in the files)")
     ap.add_argument("--spot", type=float, help="broker price (XAUUSD or NAS100) at download time")
     ap.add_argument("--gap", type=float, help="futures minus spot, if you know it")
     ap.add_argument("--setup", choices=["Reversal", "Break Out"], help="override Low/High IV setup")
@@ -579,11 +582,11 @@ def run(argv=None):
             print(f"Skipping {os.path.basename(p)}: {e}")
     present = sorted({market_of(c.contract) for c in chains})
     if a.market:
-        mkt = "nq" if a.market == "nq" else "gc"
+        mkt = {"gold": "gc", "nq": "nq", "es": "es"}[a.market]
     elif len(present) == 1:
         mkt = present[0]
     else:
-        print("Files for both gold and NQ found - run again with --market gold or --market nq.")
+        print("Files for more than one market found - run again with --market gold, nq or es.")
         return 1
     cfg = MARKETS[mkt]
     chains = [c for c in chains if market_of(c.contract) == mkt]

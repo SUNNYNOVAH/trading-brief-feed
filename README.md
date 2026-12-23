@@ -62,6 +62,13 @@ Low IV / High IV (Reversal / Break Out) is judged against your own ATM IV
 history once 5 days are saved in `output/iv_history.csv`. Until then the setup
 shows "Unknown"; use `--setup Reversal` or `--setup "Break Out"` to set it.
 
+### ES (S&P 500 futures options) - the second test from 28 Dec 2026
+
+Same two Barchart views for **ESH27 options** (nearest expiry after today). ES is
+plotted on Tradovate futures (MESH7), so the level is the strike itself: no gap.
+Run `run.bat` and type **E**. Stop 15 / target 22.5 points (about the same 0.2%
+move as NQ's 60 / 90). MES is $5 a point, so a 15-point stop is about $75.
+
 ### NQ (Nasdaq-100 futures options)
 
 Same two Barchart views for **NQ options** (nearest expiry after today). NQ is
