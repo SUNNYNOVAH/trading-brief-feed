@@ -136,7 +136,7 @@ class GoldmapTests(unittest.TestCase):
         g = make_greeks(self.dir, [(3010, "Put", 30.0, -0.55, 0.006, -3.0, "01:00 CT")])
         out = os.path.join(self.dir, "out")
         self.assertEqual(gm.run([p, g, "--spot", "2980", "--out", out]), 0)
-        with open(os.path.join(out, "journal.csv")) as fh:
+        with open(os.path.join(out, "gold", "journal.csv")) as fh:
             row = list(csv.DictReader(fh))[0]
         self.assertEqual(row["Strike"], "3010")
         self.assertEqual(row["Direction"], "Selling (Put side)")
@@ -162,8 +162,35 @@ class GoldmapTests(unittest.TestCase):
         with open(os.path.join(nt, os.listdir(nt)[0])) as fh:
             self.assertIn(";STOPMARKET;0;", fh.read())
 
+    def test_nq_market(self):
+        # same made-up chain, renamed as an NQ file: wider stop/target, NAS100 labels, MNQ orders
+        path, _ = make_chain(self.dir)
+        nq = os.path.join(self.dir, os.path.basename(path).replace("gcg27", "nqh27"))
+        os.rename(path, nq)
+        ch = gm.read_chain(nq)
+        self.assertEqual(gm.market_of(ch.contract), "nq")
+        self.assertEqual(ch.expiry.hour, 15)
+        out, nt = os.path.join(self.dir, "out"), os.path.join(self.dir, "nt")
+        self.assertEqual(gm.run([nq, "--spot", "2980", "--out", out, "--nt", "--nt-folder", nt]), 0)
+        with open(os.path.join(out, "nq", "journal.csv")) as fh:
+            row = list(csv.DictReader(fh))[0]
+        self.assertAlmostEqual(abs(float(row["Entry"]) - float(row["Stop loss"])), 60, delta=0.2)
+        self.assertAlmostEqual(abs(float(row["Entry"]) - float(row["Target"])), 90, delta=0.2)
+        with open(os.path.join(nt, os.listdir(nt)[0])) as fh:
+            self.assertTrue(fh.read().startswith("PLACE;Sim101;MNQ 03-27;"))
+
+    def test_both_markets_need_choice(self):
+        path, _ = make_chain(self.dir)
+        import shutil
+        nq = os.path.join(self.dir, os.path.basename(path).replace("gcg27", "nqh27"))
+        shutil.copy(path, nq)
+        self.assertEqual(gm.run([path, nq, "--spot", "2980", "--out", os.path.join(self.dir, "o")]), 1)
+        self.assertEqual(gm.run([path, nq, "--market", "gold", "--spot", "2980",
+                                 "--out", os.path.join(self.dir, "o")]), 0)
+
     def test_instrument_name(self):
         self.assertEqual(gm.nt_instrument("gcg27"), "MGC 02-27")
+        self.assertEqual(gm.nt_instrument("nqh27"), "MNQ 03-27")
         self.assertEqual(gm.nt_instrument("gcj27", micro=False), "GC 04-27")
 
     def test_full_run_writes_outputs(self):
@@ -172,8 +199,8 @@ class GoldmapTests(unittest.TestCase):
         nt = os.path.join(self.dir, "nt")
         rc = gm.run([path, "--spot", "2980", "--out", out, "--nt", "--nt-folder", nt])
         self.assertEqual(rc, 0)
-        self.assertTrue(os.path.exists(os.path.join(out, "journal.csv")))
-        self.assertTrue(os.path.exists(os.path.join(out, "dealer_maps.csv")))
+        self.assertTrue(os.path.exists(os.path.join(out, "gold", "journal.csv")))
+        self.assertTrue(os.path.exists(os.path.join(out, "gold", "dealer_maps.csv")))
         oif = os.listdir(nt)
         self.assertEqual(len(oif), 1)
         with open(os.path.join(nt, oif[0])) as fh:

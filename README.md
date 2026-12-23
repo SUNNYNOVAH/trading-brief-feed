@@ -1,6 +1,6 @@
 # trading-brief-feed
 
-## goldmap: gold options checklist and dealer map
+## goldmap: gold and NQ options checklist and dealer map
 
 `goldmap.py` reads the gold options CSVs you download from Barchart and prints:
 
@@ -61,6 +61,14 @@ there is no dealer map.
 Low IV / High IV (Reversal / Break Out) is judged against your own ATM IV
 history once 5 days are saved in `output/iv_history.csv`. Until then the setup
 shows "Unknown"; use `--setup Reversal` or `--setup "Break Out"` to set it.
+
+### NQ (Nasdaq-100 futures options)
+
+Same two Barchart views for **NQ options** (nearest expiry after today), plus the
+**NAS100** price from FastBull at download time. Run `run.bat` and type **N**.
+NQ uses stop 60 / target 90 points (scaled up from gold's 10 / 15), labels levels
+in NAS100, and writes MNQ orders for NinjaTrader (ATM template `NQ60x90`).
+Results go to `output/nq`, gold to `output/gold`.
 
 ### Optional extras
 

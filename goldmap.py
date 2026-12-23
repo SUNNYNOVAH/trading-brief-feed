@@ -33,11 +33,19 @@ from datetime import datetime, timedelta, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # ---- the user's rules -------------------------------------------------------
-STOP_PTS = 10          # stop loss distance (points)
-TARGET_PTS = 15        # target distance (points)
+# per market: stop/target in points, broker symbol, NinjaTrader roots, expiry time (CT)
+MARKETS = {
+    "gc": {"name": "gold", "stop": 10, "target": 15, "spot": "XAUUSD", "micro": "MGC", "full": "GC",
+           "expiry_ct": 12.5, "sweep": 20, "atm": "Gold10x15", "twelvedata": "XAU/USD"},
+    # NQ stop/target scaled to NQ's bigger point moves (assumption, revisit after the first week)
+    "nq": {"name": "nq", "stop": 60, "target": 90, "spot": "NAS100", "micro": "MNQ", "full": "NQ",
+           "expiry_ct": 15.0, "sweep": 100, "atm": "NQ60x90", "twelvedata": None},
+}
+STOP_PTS = MARKETS["gc"]["stop"]
+TARGET_PTS = MARKETS["gc"]["target"]
 MIN_IV = 0.10          # remove rows with IV under 10 %
 FRESH_HOURS = 3        # remove rows whose last trade is older than 3 hours
-EXPIRY_HOUR_CT = 12.5  # gold weekly options stop trading ~12:30 CT (assumption)
+EXPIRY_HOUR_CT = 12.5  # gold weekly options stop trading ~12:30 CT (assumption); NQ 15:00 CT
 IV_HISTORY_MIN = 5     # days of ATM IV history needed before Low/High IV is judged
 
 LEVEL_NAMES = {
@@ -161,7 +169,11 @@ class Chain:
 
 FOOTER_RE = re.compile(r"as of (\d\d)-(\d\d)-(\d{4}) (\d\d):(\d\d)(am|pm) (C[SD]T)", re.I)
 EXPIRY_RE = re.compile(r"exp-(\d\d)_(\d\d)_(\d\d)")
-CONTRACT_RE = re.compile(r"\b(gc[fghjkmnquvxz]\d\d)", re.I)
+CONTRACT_RE = re.compile(r"\b((?:gc|nq)[fghjkmnquvxz]\d\d)", re.I)
+
+
+def market_of(contract):
+    return "nq" if contract.startswith("nq") else "gc"
 
 
 def read_chain(path):
@@ -177,13 +189,14 @@ def read_chain(path):
     hour = int(hh) % 12 + (12 if ampm.lower() == "pm" else 0)
     downloaded = datetime(int(y), int(mo), int(d), hour, int(mm))
     base = os.path.basename(path)
+    cm = CONTRACT_RE.search(base)
+    contract = cm.group(1).lower() if cm else "gc"
     em = EXPIRY_RE.search(base)
     expiry = None
     if em:
         emo, ed, ey = em.groups()
-        expiry = datetime(2000 + int(ey), int(emo), int(ed)) + timedelta(hours=EXPIRY_HOUR_CT)
-    cm = CONTRACT_RE.search(base)
-    contract = cm.group(1).lower() if cm else "gc"
+        expiry = datetime(2000 + int(ey), int(emo), int(ed)) + timedelta(
+            hours=MARKETS[market_of(contract)]["expiry_ct"])
 
     header = rows[0]
     body = [r for r in rows[1:] if r and "Downloaded" not in " ".join(r)]
@@ -372,7 +385,7 @@ def iv_setup(atm_iv, history_path, override=None):
     return "Break Out", f"ATM IV {atm_iv:.1%} above 20-day median {med:.1%} (High IV)"
 
 
-def dealer_map(oi, F):
+def dealer_map(oi, F, sweep=20):
     """oi: {strike: [call_oi, put_oi]} summed over all files. Returns {level#: strike}."""
     ks = sorted(oi)
     above = [k for k in ks if k > F]
@@ -404,15 +417,15 @@ def dealer_map(oi, F):
     L4 = max(mid_dn, key=lambda k: (tot(k), k)) if mid_dn else below[-1]
     under = [k for k in below if k < L5 and oi[k][1] > 0]
     w = sum(oi[k][1] for k in under)
-    L6 = round(sum(k * oi[k][1] for k in under) / w) if w else L5 - 20
+    L6 = round(sum(k * oi[k][1] for k in under) / w) if w else L5 - sweep
     return {3: L3, 2: L2, 1: L1, 4: L4, 5: L5, 6: L6}
 
 
-def spot_from_twelvedata():
+def spot_from_twelvedata(symbol="XAU/USD"):
     key = os.environ.get("TWELVEDATA_API_KEY")
-    if not key:
+    if not key or not symbol:
         return None
-    url = f"https://api.twelvedata.com/price?symbol=XAU/USD&apikey={key}"
+    url = f"https://api.twelvedata.com/price?symbol={symbol}&apikey={key}"
     try:
         with urllib.request.urlopen(url, timeout=10) as r:
             return float(json.load(r)["price"])
@@ -430,12 +443,13 @@ def session_of(dt_ct):
 
 
 def nt_instrument(contract, micro=True):
-    """gcg27 -> 'MGC 02-27'."""
-    m = re.match(r"gc([a-z])(\d\d)", contract)
+    """gcg27 -> 'MGC 02-27', nqh27 -> 'MNQ 03-27'."""
+    m = re.match(r"(gc|nq)([a-z])(\d\d)", contract)
     if not m:
         return None
-    month = MONTH_CODES.index(m.group(1).upper()) + 1
-    return f"{'MGC' if micro else 'GC'} {month:02d}-{m.group(2)}"
+    cfg = MARKETS[m.group(1)]
+    month = MONTH_CODES.index(m.group(2).upper()) + 1
+    return f"{cfg['micro'] if micro else cfg['full']} {month:02d}-{m.group(3)}"
 
 
 # ---- outputs ----------------------------------------------------------------
@@ -449,7 +463,7 @@ def append_csv(path, header, row):
         w.writerow(row)
 
 
-def draw_chart(path, title, levels, gap, trade, spot):
+def draw_chart(path, title, levels, gap, trade, spot, ylabel="XAUUSD"):
     try:
         import matplotlib
         matplotlib.use("Agg")
@@ -478,20 +492,23 @@ def draw_chart(path, title, levels, gap, trade, spot):
     ys = [k - gap for k in levels.values()] + ([spot] if spot else [])
     if trade:
         ys += [trade["stop"], trade["target"]]
-    ax.set_ylim(min(ys) - 8, max(ys) + 8)
+    pad = max(8, (max(ys) - min(ys)) * 0.08)
+    ax.set_ylim(min(ys) - pad, max(ys) + pad)
     ax.set_xticks([])
     ax.set_title(title, fontsize=10)
-    ax.set_ylabel("XAUUSD")
+    ax.set_ylabel(ylabel)
     fig.subplots_adjust(right=0.62)
     fig.savefig(path)
     plt.close(fig)
     return path
 
 
-def plan_trade(pick, setup, levels, gap):
+def plan_trade(pick, setup, levels, gap, stop_pts=None, target_pts=None):
     """Reversal (or unknown): limit order at the strike's level.
     Break Out: stop-entry order through level 2 (buy) or level 5 (sell) of the dealer map."""
     g = gap or 0.0
+    stop_pts = STOP_PTS if stop_pts is None else stop_pts
+    target_pts = TARGET_PTS if target_pts is None else target_pts
     sgn = 1 if pick.is_call else -1
     if setup == "Break Out":
         if not levels:
@@ -506,7 +523,7 @@ def plan_trade(pick, setup, levels, gap):
         why = f"strike {k:,.0f} - gap {g:.1f}"
     entry = k - g
     return {"order": order, "futures": k, "why": why, "entry": round(entry, 1),
-            "stop": round(entry - sgn * STOP_PTS, 1), "target": round(entry + sgn * TARGET_PTS, 1)}
+            "stop": round(entry - sgn * stop_pts, 1), "target": round(entry + sgn * target_pts, 1)}
 
 
 def write_oif(folder, account, instrument, action, price, atm, stop_entry=False):
@@ -524,7 +541,8 @@ def write_oif(folder, account, instrument, action, price, atm, stop_entry=False)
 # ---- main -------------------------------------------------------------------
 def find_downloads(folder, hours=4):
     cutoff = time.time() - hours * 3600
-    files = [p for p in glob.glob(os.path.join(folder, "gc*.csv")) if os.path.getmtime(p) >= cutoff]
+    files = [p for pat in ("gc*.csv", "nq*.csv") for p in glob.glob(os.path.join(folder, pat))
+             if os.path.getmtime(p) >= cutoff]
     return sorted(files, key=os.path.getmtime)
 
 
@@ -532,15 +550,16 @@ def run(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("files", nargs="*", help="Barchart CSV files")
     ap.add_argument("--downloads", action="store_true",
-                    help="use gc*.csv files saved to your Downloads folder in the last 4 hours")
-    ap.add_argument("--spot", type=float, help="XAUUSD price from FastBull at download time")
+                    help="use gc*/nq*.csv files saved to your Downloads folder in the last 4 hours")
+    ap.add_argument("--market", choices=["gold", "nq"], help="which market (needed if both are in the files)")
+    ap.add_argument("--spot", type=float, help="broker price (XAUUSD or NAS100) at download time")
     ap.add_argument("--gap", type=float, help="futures minus spot, if you know it")
     ap.add_argument("--setup", choices=["Reversal", "Break Out"], help="override Low/High IV setup")
     ap.add_argument("--session", choices=["London", "NY"], help="override session label")
     ap.add_argument("--out", default=os.path.join(HERE, "output"), help="output folder")
     ap.add_argument("--nt", action="store_true", help="write a NinjaTrader 8 order file")
     ap.add_argument("--nt-account", default="Sim101")
-    ap.add_argument("--nt-atm", default="Gold10x15", help="NinjaTrader ATM template name")
+    ap.add_argument("--nt-atm", help="NinjaTrader ATM template (default Gold10x15 / NQ60x90)")
     ap.add_argument("--nt-folder", default=os.path.join(os.path.expanduser("~"),
                                                          "Documents", "NinjaTrader 8", "incoming"))
     a = ap.parse_args(argv)
@@ -558,6 +577,17 @@ def run(argv=None):
             chains.append(read_chain(p))
         except Exception as e:  # noqa: BLE001
             print(f"Skipping {os.path.basename(p)}: {e}")
+    present = sorted({market_of(c.contract) for c in chains})
+    if a.market:
+        mkt = "nq" if a.market == "nq" else "gc"
+    elif len(present) == 1:
+        mkt = present[0]
+    else:
+        print("Files for both gold and NQ found - run again with --market gold or --market nq.")
+        return 1
+    cfg = MARKETS[mkt]
+    chains = [c for c in chains if market_of(c.contract) == mkt]
+    out_dir = os.path.join(a.out, cfg["name"])
     def live(c):  # expires after today
         return c.expiry and c.expiry.date() > c.downloaded_ct.date()
 
@@ -603,13 +633,13 @@ def run(argv=None):
     session = a.session or session_of(main.downloaded_ct)
     spot = a.spot
     if spot is None and a.gap is None:
-        spot = spot_from_twelvedata()
+        spot = spot_from_twelvedata(cfg["twelvedata"])
         if spot and (datetime.now(timezone.utc).replace(tzinfo=None) - (main.downloaded_ct + timedelta(
                 hours=6 if main.tz_label == "CST" else 5))) > timedelta(minutes=10):
             print("  Warning: spot is the price NOW, but the CSV is more than 10 min old -> gap may be off.")
     gap = a.gap if a.gap is not None else (F - spot if spot else None)
 
-    hist_path = os.path.join(a.out, "iv_history.csv")
+    hist_path = os.path.join(out_dir, "iv_history.csv")
     setup, setup_why = iv_setup(atm_iv, hist_path, a.setup)
 
     # dealer map from open interest of every file for this contract
@@ -619,14 +649,14 @@ def run(argv=None):
             continue
         for o in c.options:
             oi.setdefault(o.strike, [0.0, 0.0])[0 if o.is_call else 1] += o.oi
-    levels = dealer_map(oi, F) if sum(c + p for c, p in oi.values()) else {}
+    levels = dealer_map(oi, F, cfg["sweep"]) if sum(c + p for c, p in oi.values()) else {}
     if not levels:
         print("(No open interest file -> no dealer map. Send Options Prices, Stacked view.)")
 
     # ---- print ----
     line = "=" * 64
     print(line)
-    print(f"GOLD  {main.contract.upper()}  {session} check   "
+    print(f"{cfg['name'].upper()}  {main.contract.upper()}  {session} check   "
           f"{perth:%a %d %b %H:%M} Perth  ({main.downloaded_ct:%H:%M} {main.tz_label})")
     print(f"Strike from: {method}")
     for c in (gfile, pfile):
@@ -641,11 +671,11 @@ def run(argv=None):
     trade = None
     if pick:
         direction = "Buying (Call side)" if pick.is_call else "Selling (Put side)"
-        trade = plan_trade(pick, setup, levels, gap)
+        trade = plan_trade(pick, setup, levels, gap, cfg["stop"], cfg["target"])
         print(f"ONE STRIKE: {pick.strike:,.0f} {pick.side}  ->  {direction}")
         print(f"  delta {pick.delta:+.3f}  gamma {pick.gamma:.4f}  theta {pick.theta:.2f}  "
               f"vega {pick.vega:.3f}  IV {pick.iv:.1%}  skew {pick.skew:+.1%}  last {pick.last_trade}")
-        where = "XAUUSD" if gap is not None else "FUTURES (no gap known)"
+        where = cfg["spot"] if gap is not None else "FUTURES (no gap known)"
         if trade:
             print(f"{setup.upper() if setup != 'Unknown' else 'REVERSAL (setup unknown)'} "
                   f"-> ONE LEVEL ({where}): {trade['why']} = {trade['entry']:,.1f}")
@@ -684,13 +714,13 @@ def run(argv=None):
     print(line)
 
     # ---- save ----
-    os.makedirs(a.out, exist_ok=True)
+    os.makedirs(out_dir, exist_ok=True)
     stamp = f"{perth:%Y-%m-%d}_{session}"
     if atm_iv:
         append_csv(hist_path, ["date", "session", "atm_iv", "futures"],
                    [f"{perth:%Y-%m-%d}", session, f"{atm_iv:.4f}", f"{F:.1f}"])
     if pick and trade:
-        append_csv(os.path.join(a.out, "journal.csv"),
+        append_csv(os.path.join(out_dir, "journal.csv"),
                    ["Date", "Session", "Setup", "Direction", "Checklist passed?", "Entry", "Stop loss",
                     "Target", "Futures price", "Spot", "Gap", "Strike", "Delta", "Gamma", "Theta",
                     "Vega", "IV", "IV skew", "Notes"],
@@ -704,19 +734,19 @@ def run(argv=None):
     if levels:
         for n in (3, 2, 1, 4, 5, 6):
             k = levels[n]
-            append_csv(os.path.join(a.out, "dealer_maps.csv"),
+            append_csv(os.path.join(out_dir, "dealer_maps.csv"),
                        ["Date", "Session", "#", "Level", "Strike", "Calls OI", "Puts OI", "Gap",
-                        "Chart level (XAUUSD)"],
+                        f"Chart level ({cfg['spot']})"],
                        [f"{perth:%Y-%m-%d}", session, n, LEVEL_NAMES[n], f"{k:.0f}",
                         f"{oi.get(k, [0, 0])[0]:.0f}", f"{oi.get(k, [0, 0])[1]:.0f}",
                         f"{gap:.1f}" if gap is not None else "",
                         f"{k - gap:.1f}" if gap is not None else ""])
-        png = draw_chart(os.path.join(a.out, f"gold_map_{stamp}.png"),
-                         f"Gold dealer map - {session} {perth:%a %d %b %Y} (gap {gap or 0:.1f})",
-                         levels, gap or 0.0, trade, spot)
+        png = draw_chart(os.path.join(out_dir, f"{cfg['name']}_map_{stamp}.png"),
+                         f"{cfg['name'].upper()} dealer map - {session} {perth:%a %d %b %Y} (gap {gap or 0:.1f})",
+                         levels, gap or 0.0, trade, spot, cfg["spot"])
         if png:
             print(f"Chart: {png}")
-    print(f"Saved: {os.path.join(a.out, 'journal.csv')} and dealer_maps.csv")
+    print(f"Saved: {os.path.join(out_dir, 'journal.csv')} and dealer_maps.csv")
 
     if a.nt and pick and trade:
         inst = nt_instrument(main.contract)
@@ -725,7 +755,7 @@ def run(argv=None):
         elif inst:
             # futures account: the strike itself is the level, no gap
             path, oif = write_oif(a.nt_folder, a.nt_account, inst,
-                                  "BUY" if pick.is_call else "SELL", trade["futures"], a.nt_atm,
+                                  "BUY" if pick.is_call else "SELL", trade["futures"], a.nt_atm or cfg["atm"],
                                   stop_entry=trade["order"].endswith("STOP"))
             print(f"NinjaTrader order: {oif}\n  -> {path}")
     return 0
