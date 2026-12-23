@@ -4,7 +4,14 @@ cd /d "%~dp0"
 echo.
 set MKT=
 set /p MKT=Market - type G for gold or N for NQ, then Enter: 
-if /i "%MKT%"=="N" (set MARKET=nq& set SYM=NAS100) else (set MARKET=gold& set SYM=XAUUSD)
+if /i "%MKT%"=="N" (
+    rem NQ is traded on Tradovate futures: the level is the strike itself, no gap
+    python goldmap.py --downloads --market nq --gap 0
+    echo.
+    pause
+    exit /b
+)
+set MARKET=gold& set SYM=XAUUSD
 set SPOT=
 set /p SPOT=%SYM% price on FastBull right now (press Enter to skip): 
 if "%SPOT%"=="" (

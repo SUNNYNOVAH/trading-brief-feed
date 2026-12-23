@@ -64,10 +64,11 @@ shows "Unknown"; use `--setup Reversal` or `--setup "Break Out"` to set it.
 
 ### NQ (Nasdaq-100 futures options)
 
-Same two Barchart views for **NQ options** (nearest expiry after today), plus the
-**NAS100** price from FastBull at download time. Run `run.bat` and type **N**.
-NQ uses stop 60 / target 90 points (scaled up from gold's 10 / 15), labels levels
-in NAS100, and writes MNQ orders for NinjaTrader (ATM template `NQ60x90`).
+Same two Barchart views for **NQ options** (nearest expiry after today). NQ is
+traded as futures on Tradovate, so the level is the strike itself: no gap and no
+broker price needed. Run `run.bat` and type **N**. NQ uses stop 60 / target 90
+points (scaled up from gold's 10 / 15). Trade **MNQ** (micro, $2 a point), so a
+60-point stop risks about $120; a full NQ contract would risk about $1,200.
 Results go to `output/nq`, gold to `output/gold`.
 
 ### Optional extras

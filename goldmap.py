@@ -38,7 +38,7 @@ MARKETS = {
     "gc": {"name": "gold", "stop": 10, "target": 15, "spot": "XAUUSD", "micro": "MGC", "full": "GC",
            "expiry_ct": 12.5, "sweep": 20, "atm": "Gold10x15", "twelvedata": "XAU/USD"},
     # NQ stop/target scaled to NQ's bigger point moves (assumption, revisit after the first week)
-    "nq": {"name": "nq", "stop": 60, "target": 90, "spot": "NAS100", "micro": "MNQ", "full": "NQ",
+    "nq": {"name": "nq", "stop": 60, "target": 90, "spot": "NQ futures (Tradovate)", "micro": "MNQ", "full": "NQ",
            "expiry_ct": 15.0, "sweep": 100, "atm": "NQ60x90", "twelvedata": None},
 }
 STOP_PTS = MARKETS["gc"]["stop"]
